@@ -100,6 +100,19 @@ async function loadSlotsForDate() {
   const dateStr = dateInput.value || todayIso();
   const wd = isoWeekday(dateStr);
 
+  // Неучебен ден (маркиран от администратора в календара) → няма часове.
+  const { data: ntd } = await supabase
+    .from('non_teaching_days').select('title').eq('event_date', dateStr).maybeSingle();
+  if (ntd) {
+    slots = [];
+    slotSelect.innerHTML = '<option value="">Неучебен ден</option>';
+    slotHintEl.textContent = `Неучебен ден${ntd.title ? ' — ' + ntd.title : ''}. Няма часове за този ден.`;
+    lessonSection.classList.add('hidden');
+    emptyState.classList.remove('hidden');
+    document.getElementById('mh-savebar')?.classList.add('hidden');
+    return;
+  }
+
   // Teacher sees only their own groups' slots (groups fetched first — avoids the
   // embedded-filter that returned empty); admin sees all groups' slots.
   let groupIds = null;

@@ -18,6 +18,11 @@ const kpiCalTotalEl = document.getElementById('kpi-cal-total');
 const kpiCalWeekEl = document.getElementById('kpi-cal-week');
 const kpiCalGlobalEl = document.getElementById('kpi-cal-global');
 const kpiCalRoleEl = document.getElementById('kpi-cal-role');
+const ntdSection = document.getElementById('ntd-section');
+const ntdForm = document.getElementById('ntd-form');
+const ntdDate = document.getElementById('ntd-date');
+const ntdReason = document.getElementById('ntd-reason');
+const ntdBody = document.getElementById('ntd-body');
 
 let currentUser = null;
 let currentRole = null;
@@ -117,6 +122,9 @@ async function requireAuth() {
 
   if (canManage()) {
     manageSection.classList.remove('hidden');
+  }
+  if (currentRole === 'admin') {
+    ntdSection?.classList.remove('hidden');
   }
 
   if (kpiCalRoleEl) {
@@ -322,6 +330,66 @@ reloadBtn?.addEventListener('click', async () => {
   await loadEvents();
 });
 
+// --- Неучебни дни (само админ) ---------------------------------------------
+function isoWeekdayOf(dateStr) {
+  const d = new Date(`${dateStr}T00:00:00`);
+  const wd = d.getDay();
+  return wd === 0 ? 7 : wd; // 1 = понеделник … 7 = неделя
+}
+
+async function loadNonTeachingDays() {
+  if (currentRole !== 'admin' || !ntdBody) return;
+  const { data, error } = await supabase
+    .from('non_teaching_days').select('id, event_date, title').order('event_date', { ascending: true });
+  if (error) { ntdBody.innerHTML = `<tr><td colspan="3" class="text-danger small">${escapeHtml(error.message)}</td></tr>`; return; }
+  if (!data || !data.length) { ntdBody.innerHTML = '<tr><td colspan="3" class="text-muted">Няма въведени неучебни дни.</td></tr>'; return; }
+  ntdBody.innerHTML = data.map((r) => `
+    <tr>
+      <td class="nowrap">${escapeHtml(r.event_date)}</td>
+      <td>${escapeHtml(r.title || '—')}</td>
+      <td class="text-end"><button class="btn btn-sm btn-outline-secondary js-ntd-remove" data-date="${escapeHtml(r.event_date)}"><i class="bi bi-arrow-counterclockwise me-1"></i>Върни като учебен</button></td>
+    </tr>`).join('');
+  ntdBody.querySelectorAll('.js-ntd-remove').forEach((b) => b.addEventListener('click', () => removeNonTeachingDay(b.dataset.date)));
+}
+
+async function addNonTeachingDay(dateStr, reason) {
+  showMessage('Правим деня неучебен…');
+  const { error: insErr } = await supabase.from('non_teaching_days')
+    .insert({ event_date: dateStr, title: reason || 'Неучебен ден', created_by: currentUser.id });
+  if (insErr && !/duplicate|unique/i.test(insErr.message)) { showMessage(`Грешка: ${insErr.message}`); return; }
+  // Премахваме часовете за деня, за да не се броят и да не излизат в „Моят час".
+  const { error: delErr } = await supabase.from('lessons').delete().eq('lesson_date', dateStr);
+  showMessage(delErr ? `Денят е маркиран, но часовете не се махнаха: ${delErr.message}` : 'Готово — денят е неучебен, часовете за него са премахнати.');
+  await loadNonTeachingDays();
+}
+
+async function removeNonTeachingDay(dateStr) {
+  showMessage('Връщаме деня като учебен…');
+  const { error: delErr } = await supabase.from('non_teaching_days').delete().eq('event_date', dateStr);
+  if (delErr) { showMessage(`Грешка: ${delErr.message}`); return; }
+  // Възстановяваме часовете за групите, които имат този ден от седмицата в разписанието.
+  const wd = isoWeekdayOf(dateStr);
+  const { data: slots } = await supabase.from('schedule_slots').select('group_id').eq('day_of_week', wd);
+  const groupIds = [...new Set((slots || []).map((s) => s.group_id).filter(Boolean))];
+  if (groupIds.length) {
+    const { data: existing } = await supabase.from('lessons').select('group_id').eq('lesson_date', dateStr);
+    const have = new Set((existing || []).map((l) => l.group_id));
+    const rows = groupIds.filter((g) => !have.has(g)).map((g) => ({ group_id: g, lesson_date: dateStr, topic: '' }));
+    if (rows.length) await supabase.from('lessons').insert(rows);
+  }
+  showMessage('Денят отново е учебен — часовете са възстановени.');
+  await loadNonTeachingDays();
+}
+
+ntdForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (currentRole !== 'admin') { showMessage('Само администратор може да прави неучебни дни.'); return; }
+  const dateStr = ntdDate.value;
+  if (!dateStr) { showMessage('Избери дата.'); return; }
+  await addNonTeachingDay(dateStr, ntdReason.value.trim());
+  ntdForm.reset();
+});
+
 async function logout() {
   await supabase.auth.signOut();
   window.location.href = 'login.html';
@@ -339,6 +407,7 @@ navLogoutBtn?.addEventListener('click', logout);
 
   await loadManagedGroups();
   await loadEvents();
+  await loadNonTeachingDays();
 })();
 
 
